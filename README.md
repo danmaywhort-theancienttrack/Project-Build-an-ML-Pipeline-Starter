@@ -1,181 +1,127 @@
-# Build an ML Pipeline for Short-Term Rental Prices in NYC
-You are working for a property management company renting rooms and properties for short periods of 
-time on various rental platforms. You need to estimate the typical price for a given property based 
-on the price of similar properties. Your company receives new data in bulk every week. The model needs 
-to be retrained with the same cadence, necessitating an end-to-end pipeline that can be reused.
+# Predicting nightly Airbnb prices in New York City
 
-In this project you will build such a pipeline.
+[GitHub repository](https://github.com/danmaywhort-theancienttrack/Project-Build-an-ML-Pipeline-Starter) · [Weights & Biases project](https://wandb.ai/danmaywhort-western-governors-university/nyc_airbnb) · [Release 1.0.1](https://github.com/danmaywhort-theancienttrack/Project-Build-an-ML-Pipeline-Starter/releases/tag/1.0.1)
 
-## Table of contents
+A property manager receiving weekly batches of listings needs a repeatable way to estimate nightly prices. This pipeline validates each batch before training a random forest on comparable NYC listings. The selected model's predictions differed from listed prices by **$33.85 per night on average** on the first sample's held-out test set.
 
-- [Preliminary steps](#preliminary-steps)
-  * [Fork the Starter Kit](#fork-the-starter-kit)
-  * [Create environment](#create-environment)
-  * [Get API key for Weights and Biases](#get-api-key-for-weights-and-biases)
-  * [The configuration](#the-configuration)
-  * [Running the entire pipeline or just a selection of steps](#Running-the-entire-pipeline-or-just-a-selection-of-steps)
-  * [Pre-existing components](#pre-existing-components)
+The target is the advertised nightly price in USD. The model does not estimate occupancy or revenue. The workflow supports weekly retraining and runs on demand.
 
-## Preliminary steps
+## Pipeline and data quality
 
-### Supported Operating Systems
+[![W&B lineage from raw listings through cleaning, validation, splitting, training and held-out evaluation](images/pipeline_lineage.png)](images/pipeline_lineage.png)
 
-This project is compatible with the following operating systems:
+*Select the graph to see the full-size W&B lineage for the original production model.*
 
-- **Ubuntu 22.04** (Jammy Jellyfish) - both Ubuntu installation and WSL (Windows Subsystem for Linux)
-- **Ubuntu 24.04** - both Ubuntu installation and WSL (Windows Subsystem for Linux)
-- **macOS** - compatible with recent macOS versions
+MLflow orchestrates the steps in separate Conda environments. Hydra reads [config.yaml](config.yaml) and accepts command-line overrides. Weights & Biases (W&B) tracks run metrics and versions the datasets and models.
 
-Please ensure you are using one of the supported OS versions to avoid compatibility issues.
+| Step | Processing and output |
+|---|---|
+| Download | Register the selected CSV as `sample.csv`. See the [exploratory notebook](src/eda/eda.ipynb) for data exploration. |
+| Clean | Use pandas to retain prices from $10 through $350, parse review dates and, from 1.0.1 onward, filter coordinates. Save `clean_sample.csv`. |
+| Validate | Six [pytest checks](src/data_check/test_data.py) cover column names and order, boroughs, coordinates, borough distribution, row count and prices. A failure stops the pipeline before splitting. |
+| Split | Reserve 20% as `test_data.csv`. Save the remaining 80% as `trainval_data.csv`. Training reserves 20% of that file for validation. Both splits use borough stratification and seed 42. |
+| Train | Fit a scikit-learn pipeline that handles missing values, encodes room type and borough, and extracts TF-IDF features from listing titles. Export preprocessing and the fitted regressor together as `random_forest_export` in MLflow format. |
+| Evaluate manually | After model selection, evaluate the version marked `prod` against its held-out test set. This step is excluded from the default run. |
 
-### Python Requirement
+## Model selection on `sample1.csv`
 
-This project requires **Python 3.13**. Please ensure that you have Python 3.13 installed and set as the default version in your environment to avoid any runtime issues.
+I compared the baseline with four Hydra search runs using the same validation split. Mean absolute error (MAE) measures the average size of a pricing error in dollars. Lower is better. R² measures the proportion of price variation explained by the model.
 
-### Fork the Starter kit
-Go to [https://github.com/udacity/Project-Build-an-ML-Pipeline-Starter](https://github.com/udacity/Project-Build-an-ML-Pipeline-Starter)
-and click on `Fork` in the upper right corner. This will create a fork in your Github account, i.e., a copy of the
-repository that is under your control. Now clone the repository locally so you can start working on it:
+| W&B run | Maximum depth | Trees | Validation MAE | Validation R² |
+|---|---:|---:|---:|---:|
+| **[young-sound-6](https://wandb.ai/danmaywhort-western-governors-university/nyc_airbnb/runs/mhjx8r4j)** | **15** | **100** | **$34.1276** | **0.5519** |
+| faithful-fire-10 | 50 | 200 | $34.1843 | 0.5506 |
+| woven-pond-9 | 50 | 100 | $34.1963 | 0.5501 |
+| prime-energy-8 | 10 | 200 | $34.4046 | 0.5463 |
+| generous-plasma-7 | 10 | 100 | $34.4319 | 0.5456 |
 
-```
-git clone https://github.com/[your github username]/Project-Build-an-ML-Pipeline-Starter.git
-```
+The baseline had the lowest validation MAE, beating the runner-up by about six cents per night with half as many trees. I retained depth 15 and 100 trees as defaults and assigned the `prod` alias to `random_forest_export:v0`.
 
-and go into the repository:
+| Evaluation | MAE | R² |
+|---|---:|---:|
+| Validation | $34.13 | 0.5519 |
+| [Held-out test](https://wandb.ai/danmaywhort-western-governors-university/nyc_airbnb/runs/0wlfsj5x) | $33.85 | 0.5641 |
 
-```
+The test MAE was $0.28 lower than validation MAE. The small gap suggests comparable performance on this split. Performance on future weeks and listings outside the training price range remains unverified.
+
+## What changed with the second batch
+
+[Release 1.0.0](https://github.com/danmaywhort-theancienttrack/Project-Build-an-ML-Pipeline-Starter/releases/tag/1.0.0) stopped on `sample2.csv` when `test_proper_boundaries` found one out-of-bounds listing. The other five checks passed.
+
+[Release 1.0.1](https://github.com/danmaywhort-theancienttrack/Project-Build-an-ML-Pipeline-Starter/releases/tag/1.0.1) added a filter in [basic cleaning](src/basic_cleaning/run.py) for longitude −74.25 to −73.50 and latitude 40.50 to 41.20, inclusive. All six existing checks passed on the cleaned batch. The [new training run](https://wandb.ai/danmaywhort-western-governors-university/nyc_airbnb/runs/lsn5gj4v) recorded **$32.42 validation MAE and 0.5799 R²**. The new validation set contains different listings, so these scores alone cannot establish that the new model is better.
+
+## Run the project
+
+Use Git, Conda and a W&B account with write access to your own project. I ran the pipeline on Ubuntu under WSL. The [environment](environment.yml) specifies Python 3.13.
+
+```bash
+git clone https://github.com/danmaywhort-theancienttrack/Project-Build-an-ML-Pipeline-Starter.git
 cd Project-Build-an-ML-Pipeline-Starter
+conda env create -f environment.yml
+conda activate nyc_airbnb_dev
+wandb login
 ```
-Commit and push to the repository often while you make progress towards the solution. Remember 
-to add meaningful commit messages.
 
-### Create environment
-Make sure to have conda installed and ready, then create a new environment using the ``environment.yaml``
-file provided in the root of the repository and activate it:
+### First run in a fresh W&B project
+
+Start with the default `sample1.csv`. The distribution check needs a reference artifact before the remaining steps can run.
 
 ```bash
-> conda env create -f environment.yml
-> conda activate nyc_airbnb_dev
+mlflow run . -P steps=download,basic_cleaning
 ```
 
-### Get API key for Weights and Biases
-Let's make sure we are logged in to Weights & Biases. Get your API key from W&B by going to 
-[https://wandb.ai/authorize](https://wandb.ai/authorize) and click on the + icon (copy to clipboard), 
-then paste your key into this command:
+In W&B, open **Artifacts → clean_sample → clean_sample.csv** and add the alias `reference` to the cleaned first sample. Keep it on this version when processing later batches. The check requires borough distribution KL divergence below 0.2 bits relative to this reference.
 
 ```bash
-> wandb login [your API key]
+mlflow run . -P steps=data_check,data_split,train_random_forest
 ```
 
-You should see a message similar to:
-```
-wandb: Appending key for api.wandb.ai to your netrc file: /home/[your username]/.netrc
-```
-
-
-### The configuration
-As usual, the parameters controlling the pipeline are defined in the ``config.yaml`` file defined in
-the root of the starter kit. We will use Hydra to manage this configuration file. 
-Open this file and get familiar with its content. Remember: this file is only read by the ``main.py`` script 
-(i.e., the pipeline) and its content is
-available with the ``go`` function in ``main.py`` as the ``config`` dictionary. For example,
-the name of the project is contained in the ``project_name`` key under the ``main`` section in
-the configuration file. It can be accessed from the ``go`` function as 
-``config["main"]["project_name"]``.
-
-NOTE: do NOT hardcode any parameter when writing the pipeline. All the parameters should be 
-accessed from the configuration file.
-
-### Running the entire pipeline or just a selection of steps
-In order to run the pipeline when you are developing, you need to be in the root of the starter kit, 
-then you can execute as usual:
+After setup, `mlflow run .` runs all five default steps. To repeat the four-run search, use the first sample's training split.
 
 ```bash
->  mlflow run .
+mlflow run . -P steps=train_random_forest \
+  -P hydra_options="modeling.random_forest.max_depth=10,50 modeling.random_forest.n_estimators=100,200 -m"
 ```
-This will run the entire pipeline.
 
-When developing it is useful to be able to run one step at the time. Say you want to run only
-the ``download`` step. The `main.py` is written so that the steps are defined at the top of the file, in the 
-``_steps`` list, and can be selected by using the `steps` parameter on the command line:
+### Evaluate the selected model
+
+Sort training runs by ascending validation MAE. Open the winning run's output artifact and add the alias `prod`. Run the evaluation **before switching batches** because the default test input is `test_data.csv:latest`.
 
 ```bash
-> mlflow run . -P steps=download
+mlflow run . -P steps=test_regression_model
 ```
-If you want to run the ``download`` and the ``basic_cleaning`` steps, you can similarly do:
-```bash
-> mlflow run . -P steps=download,basic_cleaning
-```
-You can override any other parameter in the configuration file using the Hydra syntax, by
-providing it as a ``hydra_options`` parameter. For example, say that we want to set the parameter
-modeling -> random_forest -> n_estimators to 10 and etl->min_price to 50:
+
+If a later batch has already updated `latest`, use the matching test version. For the original model in this project's W&B history, that version is `test_data.csv:v0`.
 
 ```bash
-> mlflow run . \
-  -P steps=download,basic_cleaning \
-  -P hydra_options="modeling.random_forest.n_estimators=10 etl.min_price=50"
+mlflow run . -P steps=test_regression_model \
+  -P hydra_options="artifacts.test_input=test_data.csv:v0"
 ```
 
-### Pre-existing components
-In order to simulate a real-world situation, we are providing you with some pre-implemented
-re-usable components. While you have a copy in your fork, you will be using them from the original
-repository by accessing them through their GitHub link, like:
+### Reproduce the release comparison
 
-```python
-_ = mlflow.run(
-                f"{config['main']['components_repository']}/get_data",
-                "main",
-                version='main',
-                env_manager="conda",
-                parameters={
-                    "sample": config["etl"]["sample"],
-                    "artifact_name": "sample.csv",
-                    "artifact_type": "raw_data",
-                    "artifact_description": "Raw file as downloaded"
-                },
-            )
-```
-where `config['main']['components_repository']` is set to 
-[https://github.com/udacity/Project-Build-an-ML-Pipeline-Starter/tree/main/components](https://github.com/udacity/Project-Build-an-ML-Pipeline-Starter/tree/main/components).
-You can see the parameters that they require by looking into their `MLproject` file:
+Use the same W&B project and first-sample reference for both commands. The first command is expected to stop at the geographic check.
 
-- `get_data`: downloads the data. [MLproject](https://github.com/udacity/Project-Build-an-ML-Pipeline-Starter/blob/main/components/get_data/MLproject)
-- `train_val_test_split`: segrgate the data (splits the data) [MLproject](https://github.com/udacity/Project-Build-an-ML-Pipeline-Starter/blob/main/components/train_val_test_split/MLproject)
-
-## In case of errors
-
-### Environments
-When you make an error writing your `conda.yml` file, you might end up with an environment for the pipeline or one
-of the components that is corrupted. Most of the time `mlflow` realizes that and creates a new one every time you try
-to fix the problem. However, sometimes this does not happen, especially if the problem was in the `pip` dependencies.
-In that case, you might want to clean up all conda environments created by `mlflow` and try again. In order to do so,
-you can get a list of the environments you are about to remove by executing:
-
-```
-> conda info --envs | grep mlflow | cut -f1 -d" "
+```bash
+mlflow run https://github.com/danmaywhort-theancienttrack/Project-Build-an-ML-Pipeline-Starter.git \
+  -v 1.0.0 -P hydra_options="etl.sample='sample2.csv'"
 ```
 
-If you are ok with that list, execute this command to clean them up:
+Run the patched release separately to validate the cleaned data and train a new model.
 
-**_NOTE_**: this will remove *ALL* the environments with a name starting with `mlflow`. Use at your own risk
-
-```
-> for e in $(conda info --envs | grep mlflow | cut -f1 -d" "); do conda uninstall --name $e --all -y;done
-```
-
-This will iterate over all the environments created by `mlflow` and remove them.
-
-### MLflow & Wandb
-
-If you see the any error while running the command:
-
-```
-> mlflow run .
+```bash
+mlflow run https://github.com/danmaywhort-theancienttrack/Project-Build-an-ML-Pipeline-Starter.git \
+  -v 1.0.1 -P hydra_options="etl.sample='sample2.csv'"
 ```
 
-Please, make sure all steps are using **the same** python version and that you have **conda installed**. Additionally, *mlflow* and *wandb* packages are crucial and should have the same version.
+## Future improvements
 
+- Log counts and reasons for excluded listings so a large increase in rejected records triggers investigation.
+- Compare MAE by borough, room type and price band to identify where the average hides larger errors.
+- Evaluate successive weekly batches in chronological order and compare the forest with a simple median-price baseline.
+- Record the matching test artifact version with each model so repeat evaluations remain tied to the original split.
 
-## License
+## Acknowledgments and license
 
-[License](LICENSE.txt)
+Built from [Udacity's ML pipeline starter project](https://github.com/udacity/Project-Build-an-ML-Pipeline-Starter). See [LICENSE.txt](LICENSE.txt).
+
