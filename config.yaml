@@ -36,3 +36,18 @@ modeling:
     max_features: 0.5
     # DO not change the following
     oob_score: true
+
+artifacts:
+  raw_name: sample.csv
+  raw_type: raw_data
+  raw_description: Raw file as downloaded
+  raw_input: sample.csv:latest
+  clean_name: clean_sample.csv
+  clean_type: clean_sample
+  clean_description: Data with price outliers removed
+  clean_input: clean_sample.csv:latest
+  reference: clean_sample.csv:reference
+  trainval_input: trainval_data.csv:latest
+  model_name: random_forest_export
+  production_model: random_forest_export:prod
+  test_input: test_data.csv:latest
